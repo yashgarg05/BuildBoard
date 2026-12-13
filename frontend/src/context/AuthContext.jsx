@@ -133,14 +133,23 @@ export function AuthProvider({ children }) {
       }
 
       try {
-        await firebaseUser.reload()
+        // Only hit Firebase network to reload if emailVerified is not yet true
         if (!firebaseUser.emailVerified) {
-          if (active) {
-            setUser(null)
-            setApiError(null)
-            setLoading(false)
+          await firebaseUser.reload()
+          if (!firebaseUser.emailVerified) {
+            if (active) {
+              setUser(null)
+              setApiError(null)
+              setLoading(false)
+            }
+            return
           }
-          return
+        }
+
+        // Unblock UI immediately for verified returning users while syncing DB metadata in background
+        if (active) {
+          setUser((prev) => (prev?.uid === firebaseUser.uid ? prev : toAppUser(firebaseUser, null)))
+          setLoading(false)
         }
 
         try {

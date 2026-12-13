@@ -64,7 +64,12 @@ export async function requireAuth(req, res, next) {
   }
 
   try {
-    const decoded = await firebaseAuth.verifyIdToken(token, true)
+    // Verify JWTs locally for routine GETs and /api/auth/me session sync; check revocation on mutations
+    const checkRevoked =
+      req.method !== 'GET' &&
+      req.method !== 'HEAD' &&
+      `${req.baseUrl}${req.path}` !== '/api/auth/me'
+    const decoded = await firebaseAuth.verifyIdToken(token, checkRevoked)
 
     if (!decoded.email || !decoded.email_verified) {
       return res.status(403).json({ error: 'Verify your email before continuing.' })

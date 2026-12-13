@@ -8,32 +8,59 @@ const router = Router()
 router.post('/me', requireAuth, async (req, res, next) => {
   try {
     const { firebaseUid, email, emailVerified, displayName: tokenDisplayName } = req.authUser
-    await database.execute(
-      `INSERT INTO users (firebase_uid, email, email_verified)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE email = VALUES(email), email_verified = VALUES(email_verified)`,
-      [firebaseUid, email, emailVerified],
-    )
-
-    const [rows] = await database.execute(
-      'SELECT id, firebase_uid, email, email_verified, created_at FROM users WHERE firebase_uid = ? LIMIT 1',
-      [firebaseUid],
-    )
-
-    const user = rows[0]
-    const userId = user.id
-
-    // Check existing profile
-    const [profileRows] = await database.execute(
-      'SELECT profile_data FROM user_profiles WHERE user_id = ? LIMIT 1',
-      [userId],
-    )
-
     const providedDisplayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : ''
     const effectiveDisplayName =
       providedDisplayName || tokenDisplayName || (email ? email.split('@')[0] : 'Member')
 
-    let profile = profileRows[0]?.profile_data || null
+    // Fast path: single JOIN lookup for returning users when nothing changed
+    const [existingRows] = await database.execute(
+      `SELECT u.id, u.firebase_uid, u.email, u.email_verified, u.created_at,
+              up.profile_data
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE u.firebase_uid = ?
+       LIMIT 1`,
+      [firebaseUid],
+    )
+
+    let user = existingRows[0] || null
+    let profile = user?.profile_data ?? null
+
+    if (
+      !user ||
+      user.email !== email ||
+      Boolean(user.email_verified) !== Boolean(emailVerified)
+    ) {
+      await database.execute(
+        `INSERT INTO users (firebase_uid, email, email_verified)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE email = VALUES(email), email_verified = VALUES(email_verified)`,
+        [firebaseUid, email, emailVerified],
+      )
+
+      const [rows] = await database.execute(
+        'SELECT id, firebase_uid, email, email_verified, created_at FROM users WHERE firebase_uid = ? LIMIT 1',
+        [firebaseUid],
+      )
+      user = rows[0]
+
+      if (!profile) {
+        const [profileRows] = await database.execute(
+          'SELECT profile_data FROM user_profiles WHERE user_id = ? LIMIT 1',
+          [user.id],
+        )
+        profile = profileRows[0]?.profile_data || null
+      }
+    }
+
+    const userId = user.id
+    const safeUser = {
+      id: user.id,
+      firebase_uid: user.firebase_uid,
+      email: user.email,
+      email_verified: user.email_verified,
+      created_at: user.created_at,
+    }
 
     if (!profile) {
       // First-time sync: generate unique random username matching display name
@@ -104,7 +131,7 @@ router.post('/me', requireAuth, async (req, res, next) => {
 
     return res.json({
       user: {
-        ...user,
+        ...safeUser,
         displayName: profile.displayName || effectiveDisplayName,
         username: profile.username || '',
       },
